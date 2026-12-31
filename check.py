@@ -24,6 +24,16 @@ CLOSED_STATES = {
 }
 
 
+CLOSED_TOKENS = (
+    "not longer available",
+    "not bookable",
+    "seats are fully booked",
+    "closed",
+    "posti esauriti",
+    "iscrizioni chiuse",
+)
+
+
 def fetch_open_slots() -> list[str]:
     headers = {
         "User-Agent": (
@@ -38,25 +48,46 @@ def fetch_open_slots() -> list[str]:
         resp.raise_for_status()
 
     soup = BeautifulSoup(resp.text, "html.parser")
-    slots: list[str] = []
+    table = soup.select_one("table#calendario")
+    if table is None:
+        raise RuntimeError(f"Missing table#calendario ({resp.status_code}, len={len(resp.text)})")
 
-    for row in soup.select("table tr"):
+    rows = table.select("tbody tr")
+    open_slots: list[str] = []
+    total_rows = 0
+
+    for row in rows:
         cells = [td.get_text(" ", strip=True) for td in row.find_all("td")]
         if len(cells) < 8:
             continue
 
-        fmt, uni, region, city, deadline, seats, state, date = cells[:8]
-        state_lower = state.lower()
+        total_rows += 1
+        fmt, uni, region, city, deadline, seats, state, date = [c.strip() for c in cells[:8]]
 
         if FORMAT_FILTER and FORMAT_FILTER not in fmt.upper():
             continue
 
-        is_closed = any(token in state_lower for token in CLOSED_STATES)
-        has_seat_count = seats not in {"", "---", "-", "0"}
-        if not is_closed or has_seat_count:
-            slots.append(f"{fmt} | {uni} ({city}) | {date} | seats={seats} | {state}")
+        state_span = row.find_all("td")[6].find("span")
+        title_attr = (state_span.get("title") or "") if state_span else ""
+        style_attr = (state_span.get("style") or "").lower() if state_span else ""
 
-    return sorted(set(slots))
+        combined_state = f"{state} {title_attr}".lower()
+        is_closed = (
+            any(tok in combined_state for tok in CLOSED_TOKENS)
+            or ("crimson" in style_attr and "bookable" not in combined_state.replace("not bookable", ""))
+        )
+
+        seats_clean = seats.strip(" -")
+        has_numeric_seats = seats_clean.isdigit() and int(seats_clean) > 0
+
+        if not is_closed or has_numeric_seats:
+            open_slots.append(
+                f"{fmt} | {uni} ({city}, {region}) | date={date} | deadline={deadline} | seats={seats} | state={state}"
+            )
+
+    print(f"calendario total_rows={total_rows} open_slots={len(open_slots)}")
+    return sorted(set(open_slots))
+
 
 
 def send_telegram(text: str) -> None:
